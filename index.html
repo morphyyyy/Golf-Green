@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>3D Golf Green with Projected Path</title>
+<style>
+html, body { height: 100%; margin: 0; background: #0b1020; }
+#app { position: fixed; inset: 0; }
+.legend {
+  position: absolute; left: 12px; top: 12px; padding: 10px 12px;
+  background: rgba(255,255,255,0.9); border-radius: 10px; font-family: system-ui, sans-serif; font-size: 14px;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.2);
+}
+.legend b { display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: middle; border-radius: 2px;}
+.legend .ball { background: #ffff00; }
+.legend .cup { background: #ffffff; }
+.legend .norm { background: #4b976b; }
+#randomize { position: absolute; top: 12px; right: 12px; padding: 6px 12px; font-size: 14px; border-radius: 6px; border: none; background: #2ecc71; color: white; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<button id="randomize">Randomize Green</button>
+<div class="legend">
+  <div><b class="norm"></b>Golf green (surface)</div>
+  <div><b class="ball"></b>Ball</div>
+  <div><b class="cup"></b>Cup</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/noisejs@2.1.0/index.min.js"></script>
+
+<script>
+// === Setup ===
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x99c1ff);
+
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth/window.innerHeight, 0.1, 500);
+camera.position.set(12,10,12);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.target.set(0,0,0);
+controls.enableDamping = true;
+
+scene.add(new THREE.AmbientLight(0xffffff,0.5));
+const sun = new THREE.DirectionalLight(0xffffff,0.9);
+sun.position.set(6,12,4);
+scene.add(sun);
+
+// === Green Geometry ===
+const size = 20;
+const segs = 40;
+let greenGeo = new THREE.PlaneGeometry(size,size,segs,segs);
+greenGeo.rotateX(-Math.PI/2);
+const greenMat = new THREE.MeshStandardMaterial({ color:'#4b976b', side:THREE.DoubleSide, metalness:0, roughness:0.9 });
+const greenMesh = new THREE.Mesh(greenGeo, greenMat);
+scene.add(greenMesh);
+
+// === Perlin Noise ===
+let noise = new Noise(Math.random());
+const greenScaleY = 0.4;
+const noiseFrequency = 0.15;
+function randomGreenHeight(x,z){ return noise.perlin2(x*noiseFrequency, z*noiseFrequency)*greenScaleY; }
+function updateGreenHeight(){
+  const pos = greenGeo.attributes.position;
+  for(let i=0;i<pos.count;i++){
+    const x=pos.getX(i), z=pos.getZ(i);
+    pos.setY(i, randomGreenHeight(x,z));
+  }
+  greenGeo.computeVertexNormals();
+  greenGeo.attributes.position.needsUpdate=true;
+}
+
+// === Ball & Cup ===
+const ballMat = new THREE.MeshStandardMaterial({ color: 0xFFFF00 });
+const ball = new THREE.Mesh(new THREE.SphereGeometry(0.15,24,16), ballMat);
+scene.add(ball);
+const cupMat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.2,0.2,0.1,24), cupMat);
+scene.add(cup);
+
+// Initial positions
+function getHeight(x,z){ return randomGreenHeight(x,z); }
+ball.position.set(-7, getHeight(-7,6)+0.05, 6);
+cup.position.set(7, getHeight(7,-6)+0.05, -6);
+
+// === Slope arrows ===
+let arrowsGroup = new THREE.Group();
+scene.add(arrowsGroup);
+const arrowLengthMin = 0.0, arrowLengthMax = 1;
+const arrowAlphaMin = 0.0, arrowAlphaMax = 2.0;
+const slopeMaxForScaling = 0.2;
+
+function updateSlopeArrows(){
+  arrowsGroup.clear();
+  const pos = greenGeo.attributes.position;
+  for(let i=0;i<pos.count;i++){
+    const x = pos.getX(i), z = pos.getZ(i), y = pos.getY(i);
+    const eps = 0.05;
+    const h = getHeight(x,z);
+    const hx = (getHeight(x+eps,z)-h)/eps;
+    const hz = (getHeight(x,z+eps)-h)/eps;
+    const slope = Math.sqrt(hx*hx + hz*hz);
+    if(slope===0) continue;
+
+    const dir = new THREE.Vector3(-hx,0,-hz).normalize();
+    const t = Math.min(slope/slopeMaxForScaling,1);
+    const length = arrowLengthMin + (arrowLengthMax-arrowLengthMin)*t;
+    const alpha = arrowAlphaMin + (arrowAlphaMax-arrowAlphaMin)*t;
+
+    const color = hx+hz>0 ? new THREE.Color(0x0000ff) : new THREE.Color(0xff0000);
+    const arrow = new THREE.ArrowHelper(dir, new THREE.Vector3(x,y,z), length, color.getHex(), 0.15, 0.1);
+    arrow.cone.material.transparent = true;
+    arrow.cone.material.opacity = alpha;
+    arrow.line.material.transparent = true;
+    arrow.line.material.opacity = alpha;
+    arrowsGroup.add(arrow);
+  }
+}
+
+// === Projected path from ball to cup ===
+let ballPathLine;
+function updateBallPath(){
+  if(ballPathLine) scene.remove(ballPathLine);
+
+  const points = [];
+  const steps = 100;
+  const delta = new THREE.Vector3().subVectors(cup.position, ball.position).divideScalar(steps);
+
+  for(let i=0;i<=steps;i++){
+    const pos = ball.position.clone().add(delta.clone().multiplyScalar(i));
+    pos.y = getHeight(pos.x,pos.z)+0.05;
+    points.push(pos);
+  }
+
+  const pathGeo = new THREE.BufferGeometry().setFromPoints(points);
+  const pathMat = new THREE.LineBasicMaterial({ color:0x000000, linewidth:2 });
+  ballPathLine = new THREE.Line(pathGeo,pathMat);
+  scene.add(ballPathLine);
+}
+
+// === Animate ===
+function animate(){ 
+  controls.update(); 
+  renderer.render(scene,camera); 
+  requestAnimationFrame(animate); 
+}
+animate();
+
+// === Randomize ===
+document.getElementById('randomize').addEventListener('click',()=>{
+  noise = new Noise(Math.random());
+  updateGreenHeight();
+  updateSlopeArrows();
+  updateBallPath();
+});
+
+// === Move ball/cup with click ===
+const mouse = new THREE.Vector2();
+const raycaster = new THREE.Raycaster();
+renderer.domElement.addEventListener('mousedown', e=>{
+  e.preventDefault();
+  const rect = renderer.domElement.getBoundingClientRect();
+  mouse.x = ((e.clientX-rect.left)/rect.width)*2-1;
+  mouse.y = -(((e.clientY-rect.top)/rect.height)*2-1);
+  raycaster.setFromCamera(mouse,camera);
+  const hits = raycaster.intersectObject(greenMesh,false);
+  if(hits.length>0){
+    const p = hits[0].point.clone();
+    p.y += 0.05;
+    if(e.button===0) ball.position.copy(p);
+    else if(e.button===2) cup.position.copy(p);
+    updateBallPath();
+  }
+});
+window.addEventListener('contextmenu', e=>e.preventDefault());
+
+// === Resize ===
+window.addEventListener('resize',()=>{
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// === Initialize ===
+updateGreenHeight();
+updateSlopeArrows();
+updateBallPath();
+</script>
+</body>
+</html>
